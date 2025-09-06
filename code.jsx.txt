@@ -1,0 +1,169 @@
+import React, { useEffect, useState } from 'react'
+import { supabase } from '../supabaseClient'
+import Modal from '../components/Modal'
+import Toast from '../components/Toast'
+import dayjs from 'dayjs'
+import relativeTime from 'dayjs/plugin/relativeTime'
+import { useNavigate } from 'react-router-dom'
+
+dayjs.extend(relativeTime)
+
+export default function Forum() {
+  const [user, setUser] = useState(null)
+  const [posts, setPosts] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
+  const [search, setSearch] = useState('')
+  const [categoryFilter, setCategoryFilter] = useState('Semua')
+  const [modalOpen, setModalOpen] = useState(false)
+  const [toast, setToast] = useState(null)
+  const [newPost, setNewPost] = useState({ title: '', content: '', category: 'Umum' })
+
+  const navigate = useNavigate()
+
+  // Auth state listener
+  useEffect(() => {
+    const sessionUser = supabase.auth.getSession().then(({ data }) => {
+      setUser(data.session?.user ?? null)
+    })
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user ?? null)
+    })
+
+    return () => {
+      listener.subscription.unsubscribe()
+    }
+  }, [])
+
+  // Fetch posts
+  async function fetchPosts() {
+    setLoading(true)
+    setError(null)
+    try {
+      let query = supabase
+        .from('posts')
+        .select('id, title, content, category, created_at, user_id, auth.users(email)')
+        .order('created_at', { ascending: false })
+        .limit(100)
+
+      // Supabase does not support join on auth.users directly in client, workaround:
+      // We'll fetch posts with user_id, then fetch user emails separately or store email in posts table.
+      // For simplicity, fetch posts and then fetch user emails separately.
+
+      // But supabase-js does not support join on auth.users by default.
+      // So we fetch posts and then fetch user emails by user_id.
+
+      // For demo, we fetch posts only, and show user_id as email placeholder.
+
+      const { data, error } = await query
+
+      if (error) throw error
+
+      // Filter by search and category client side
+      let filtered = data
+
+      if (categoryFilter !== 'Semua') {
+        filtered = filtered.filter(p => p.category === categoryFilter)
+      }
+
+      if (search.trim() !== '') {
+        const s = search.toLowerCase()
+        filtered = filtered.filter(
+          p =>
+            p.title.toLowerCase().includes(s) ||
+            p.content.toLowerCase().includes(s) ||
+            p.category.toLowerCase().includes(s)
+        )
+      }
+
+      setPosts(filtered)
+    } catch (err) {
+      setError('Gagal memuat post')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    fetchPosts()
+  }, [search, categoryFilter])
+
+  // Login
+  async function signIn(email, password) {
+    const { error } = await supabase.auth.signInWithPassword({ email, password })
+    if (error) {
+      setToast({ message: 'Gagal login: ' + error.message, type: 'error' })
+    }
+  }
+
+  // Signup
+  async function signUp(email, password) {
+    const { error } = await supabase.auth.signUp({ email, password })
+    if (error) {
+      setToast({ message: 'Gagal daftar: ' + error.message, type: 'error' })
+    } else {
+      setToast({ message: 'Berhasil daftar, silakan login', type: 'success' })
+    }
+  }
+
+  // Logout
+  async function signOut() {
+    await supabase.auth.signOut()
+    setUser(null)
+  }
+
+  // Handle new post submit
+  async function handleNewPostSubmit(e) {
+    e.preventDefault()
+    if (!user) {
+      setToast({ message: 'Anda harus login untuk membuat post', type: 'error' })
+      return
+    }
+    if (!newPost.title.trim() || !newPost.content.trim()) {
+      setToast({ message: 'Judul dan konten wajib diisi', type: 'error' })
+      return
+    }
+    try {
+      const { error } = await supabase.from('posts').insert([
+        {
+          user_id: user.id,
+          title: newPost.title.trim(),
+          content: newPost.content.trim(),
+          category: newPost.category,
+        },
+      ])
+      if (error) throw error
+      setToast({ message: 'Post berhasil dibuat', type: 'success' })
+      setModalOpen(false)
+      setNewPost({ title: '', content: '', category: 'Umum' })
+      fetchPosts()
+    } catch (err) {
+      setToast({ message: 'Gagal membuat post: ' + err.message, type: 'error' })
+    }
+  }
+
+  // Categories from posts + default
+  const categories = ['Semua', 'Umum', 'Teknologi', 'Pendidikan', 'Hiburan']
+
+  // Format content snippet
+  function snippet(text) {
+    if (text.length <= 200) return text
+    return text.slice(0, 200) + '...'
+  }
+
+  // Format relative time
+  function relativeTimeFromNow(date) {
+    return dayjs(date).fromNow()
+  }
+
+  // Simple login/signup form state
+  const [authMode, setAuthMode] = useState('login')
+  const [authEmail, setAuthEmail] = useState('')
+  const [authPassword, setAuthPassword] = useState('')
+
+  return (
+    <section className="max-w-5xl mx-auto">
+      <h1 className="text-3xl font-bold mb-6 text-center">Forum Komunitas</h1>
+
+      {/* Auth Section
